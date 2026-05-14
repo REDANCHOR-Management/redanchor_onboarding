@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redanchor_onboarding"
+version = "0.0.1"
+description = "Employee onboarding, OCR and HR automation for REDANCHOR"
+authors = [
+    {name = "REDANCHOR Management", email = "info@redanchor.in"}
+]
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["redanchor_onboarding*"]
