@@ -240,6 +240,55 @@ def process_employee_intake(docname):
             "Google Vision OCR and document parsing completed successfully."
         )
 
+
+        # --------------------------------------------------
+        # Salary Slip OCR (Optional)
+        # --------------------------------------------------
+        if doc.latest_salary_slip:
+            salary_text = image_to_text(
+                doc.latest_salary_slip,
+                api_key
+            )
+
+            if salary_text:
+                salary_upper = salary_text.upper()
+
+                # Extract UAN Number (12 digits)
+                uan_match = re.search(
+                    r"(?:UAN|UNIVERSAL ACCOUNT NUMBER)\D*(\d{12})",
+                    salary_upper
+                )
+
+                if not uan_match:
+                    uan_match = re.search(
+                        r"\b\d{12}\b",
+                        salary_upper
+                    )
+
+                if uan_match:
+                    doc.db_set(
+                        "uan_number",
+                        uan_match.group(1)
+                    )
+
+                # Extract ESIC Number (17 digits)
+                esic_match = re.search(
+                    r"(?:ESIC|IP NUMBER|INSURANCE NUMBER)\D*(\d{17})",
+                    salary_upper
+                )
+
+                if not esic_match:
+                    esic_match = re.search(
+                        r"\b\d{17}\b",
+                        salary_upper
+                    )
+
+                if esic_match:
+                    doc.db_set(
+                        "esic_number",
+                        esic_match.group(1)
+                    )
+
     except Exception:
         doc.db_set("ocr_process_status", "Failed")
         doc.db_set("ocr_process_log", frappe.get_traceback())
