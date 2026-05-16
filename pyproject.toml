@@ -6,9 +6,17 @@ build-backend = "setuptools.build_meta"
 name = "redanchor_onboarding"
 version = "0.0.1"
 description = "Employee onboarding, OCR and HR automation"
-authors = [{name = "REDANCHOR Management", email = "info@redanchor.in"}]
+authors = [
+    {name = "REDANCHOR Management", email = "info@redanchor.in"}
+]
 readme = "README.md"
 requires-python = ">=3.10"
+
+# Python dependencies required by the app
+dependencies = [
+    "opencv-python-headless",
+    "Pillow"
+]
 
 [tool.setuptools]
 include-package-data = true
