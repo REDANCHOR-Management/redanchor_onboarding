@@ -42,7 +42,7 @@ def call_openai(ocr_text):
     if not settings.ai_enabled:
         raise Exception("AI is disabled in AI Settings.")
 
-    api_key = settings.get_password("openai_api_key")
+    api_key = settings.get_password("openai_api_key", raise_exception=False)
     if not api_key:
         raise Exception("OpenAI API key not found in AI Settings.")
 
