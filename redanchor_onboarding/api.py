@@ -7,29 +7,32 @@ import requests
 
 
 def image_to_text(file_url, api_key):
+    """Extract OCR text from an attached image using Google Vision API."""
     if not file_url:
         return ""
 
     file_doc = frappe.get_doc("File", {"file_url": file_url})
+
     with open(file_doc.get_full_path(), "rb") as f:
-        content_b64 = base64.b64encode(f.read()).decode("utf-8")
+        image_b64 = base64.b64encode(f.read()).decode("utf-8")
 
     response = requests.post(
         f"https://vision.googleapis.com/v1/images:annotate?key={api_key}",
         json={
             "requests": [
                 {
-                    "image": {"content": content_b64},
-                    "features": [{"type": "TEXT_DETECTION"}]
+                    "image": {"content": image_b64},
+                    "features": [{"type": "TEXT_DETECTION"}],
                 }
             ]
         },
-        timeout=120
+        timeout=120,
     )
     response.raise_for_status()
 
     data = response.json()
     responses = data.get("responses", [])
+
     if not responses:
         return ""
 
@@ -37,16 +40,31 @@ def image_to_text(file_url, api_key):
 
 
 def call_openai(ocr_text):
-    settings = frappe.get_doc("AI Settings")
+    """Send OCR text to OpenAI and return (raw_json_text, parsed_dict)."""
 
-    if not settings.ai_enabled:
-        raise Exception("AI is disabled in AI Settings.")
+    # Read settings from Single DocType: OpenAI Settings
+    ai_enabled = frappe.db.get_single_value(
+        "OpenAI Settings",
+        "ai_enabled"
+    )
 
-    api_key = settings.get_password("openai_api_key")
+    model = frappe.db.get_single_value(
+        "OpenAI Settings",
+        "openai_model"
+    ) or "gpt-5-mini"
+
+    # IMPORTANT:
+    # openai_api_key field should be of type DATA (recommended)
+    api_key = frappe.db.get_single_value(
+        "OpenAI Settings",
+        "openai_api_key"
+    )
+
+    if not ai_enabled:
+        raise Exception("AI is disabled in OpenAI Settings.")
+
     if not api_key:
-        raise Exception("OpenAI API key not found in AI Settings.")
-
-    model = settings.openai_model or "gpt-5-mini"
+        raise Exception("OpenAI API key not found in OpenAI Settings.")
 
     prompt = f"""
 Extract employee onboarding data from the OCR text below.
@@ -79,7 +97,8 @@ Rules:
 6. Use "Verified" if extraction is reliable, otherwise "Needs Correction".
 7. If a single-word name is found, put it in candidate_full_name and first_name.
 8. Use father's/husband's name as middle_name when clearly available.
-9. Select the bank account number associated with labels like ACCOUNT NO, A/C NUMBER, ACCOUNT NUMBER.
+9. Ignore words like DISTRICT, STATE, PIN CODE, ADDRESS as candidate names.
+10. Select the bank account number associated with labels like ACCOUNT NO, A/C NUMBER, ACCOUNT NUMBER.
 
 OCR TEXT:
 {ocr_text}
@@ -98,6 +117,7 @@ OCR TEXT:
         timeout=180,
     )
     response.raise_for_status()
+
     result = response.json()
 
     output_text = ""
@@ -111,7 +131,13 @@ OCR TEXT:
     if not output_text:
         raise Exception("No output text returned from OpenAI.")
 
-    output_text = re.sub(r"^```json\s*", "", output_text.strip(), flags=re.IGNORECASE)
+    # Remove markdown code fences if present
+    output_text = re.sub(
+        r"^```json\s*",
+        "",
+        output_text.strip(),
+        flags=re.IGNORECASE,
+    )
     output_text = re.sub(r"^```\s*", "", output_text.strip())
     output_text = re.sub(r"\s*```$", "", output_text.strip())
 
@@ -121,6 +147,7 @@ OCR TEXT:
 
 
 def set_if_present(doc, fieldname, value):
+    """Set field value only if the field exists and value is not empty."""
     if value is None:
         return
 
@@ -137,21 +164,28 @@ def set_if_present(doc, fieldname, value):
 
 @frappe.whitelist()
 def process_employee_intake(docname):
+    """Main function called by the Server Script."""
     doc = frappe.get_doc("Employee Intake Form", docname)
 
     try:
+        # Start process
         doc.db_set("ocr_process_status", "Processing")
         doc.db_set(
             "ocr_process_log",
             "Running Google Vision OCR and OpenAI extraction..."
         )
 
+        # Read Google Vision API key
         ocr_settings = frappe.get_doc("OCR Settings")
-        vision_api_key = ocr_settings.get_password("google_vision_api_key")
+        vision_api_key = ocr_settings.get_password(
+            "google_vision_api_key",
+            raise_exception=False
+        )
 
         if not vision_api_key:
             raise Exception("Google Vision API key not found in OCR Settings.")
 
+        # Documents to OCR
         documents = [
             ("AADHAAR FRONT", doc.aadhaar_card),
             ("AADHAAR BACK", doc.aadhaar_card_back),
@@ -175,17 +209,22 @@ def process_employee_intake(docname):
 
         combined_ocr = "\n\n".join(parts)
 
+        # Save raw OCR text
         set_if_present(doc, "ocr_raw_text", combined_ocr)
 
+        # Run AI extraction
         ai_output_json, ai_data = call_openai(combined_ocr)
 
+        # Save debug fields
         set_if_present(doc, "ai_output_json", ai_output_json)
         set_if_present(
             doc,
             "ai_processing_log",
             "AI extraction completed successfully."
         )
+        set_if_present(doc, "final_verified_json", ai_output_json)
 
+        # Fields to populate
         target_fields = [
             "candidate_full_name",
             "first_name",
@@ -210,13 +249,15 @@ def process_employee_intake(docname):
             if fieldname in ai_data:
                 set_if_present(doc, fieldname, ai_data.get(fieldname))
 
+        # Mark success
         doc.db_set("ocr_process_status", "Completed")
         doc.db_set(
             "ocr_process_log",
-            "Google Vision OCR and OpenAI AI extraction completed successfully."
+            "Google Vision OCR and OpenAI extraction completed successfully."
         )
 
     except Exception:
+        # Save traceback
         set_if_present(doc, "ai_processing_log", frappe.get_traceback())
         doc.db_set("ocr_process_status", "Failed")
         doc.db_set("ocr_process_log", frappe.get_traceback())
