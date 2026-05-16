@@ -37,12 +37,12 @@ def image_to_text(file_url, api_key):
 
 
 def call_openai(ocr_text):
-    settings = frappe.get_doc("OpenAI Settings")
+    settings = frappe.get_doc("AI Settings")
 
     if not settings.ai_enabled:
         raise Exception("AI is disabled in AI Settings.")
 
-    api_key = settings.get_password("openai_api_key", raise_exception=False)
+    api_key = settings.get_password("openai_api_key")
     if not api_key:
         raise Exception("OpenAI API key not found in AI Settings.")
 
