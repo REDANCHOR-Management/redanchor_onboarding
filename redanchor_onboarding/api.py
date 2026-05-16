@@ -6,8 +6,28 @@ import frappe
 import requests
 
 
+TARGET_FIELDS = [
+    "candidate_full_name",
+    "first_name",
+    "middle_name",
+    "last_name",
+    "gender",
+    "date_of_birth",
+    "aadhaar_birth_year",
+    "aadhaar_number",
+    "aadhaar_address",
+    "pan_number",
+    "bank_name",
+    "bank_account_number",
+    "ifsc_code",
+    "uan_number",
+    "esic_number",
+    "ocr_verification_status",
+    "ocr_confidence_notes",
+]
+
+
 def image_to_text(file_url, api_key):
-    """Extract OCR text from an attached image using Google Vision API."""
     if not file_url:
         return ""
 
@@ -39,10 +59,10 @@ def image_to_text(file_url, api_key):
     return responses[0].get("fullTextAnnotation", {}).get("text", "")
 
 
-def call_openai(ocr_text):
-    """Send OCR text to OpenAI and return (raw_json_text, parsed_dict)."""
+def call_openai(ocr_text, feedback_notes="", current_values=None):
+    if current_values is None:
+        current_values = {}
 
-    # Read settings from Single DocType: OpenAI Settings
     ai_enabled = frappe.db.get_single_value(
         "OpenAI Settings",
         "ai_enabled"
@@ -53,8 +73,7 @@ def call_openai(ocr_text):
         "openai_model"
     ) or "gpt-5-mini"
 
-    # IMPORTANT:
-    # openai_api_key field should be of type DATA (recommended)
+    # openai_api_key field should be Data type
     api_key = frappe.db.get_single_value(
         "OpenAI Settings",
         "openai_api_key"
@@ -66,8 +85,22 @@ def call_openai(ocr_text):
     if not api_key:
         raise Exception("OpenAI API key not found in OpenAI Settings.")
 
+    current_values_json = json.dumps(
+        current_values,
+        indent=2,
+        ensure_ascii=False,
+        default=str
+    )
+
     prompt = f"""
 Extract employee onboarding data from the OCR text below.
+
+IMPORTANT:
+- The HR team may have manually corrected some fields.
+- Treat the current field values as VERIFIED TRUTH wherever they are not blank.
+- Apply the HR feedback notes carefully.
+- Remove any leading relationship information such as S/O, W/O, D/O and C/O and the related person's name from the Aadhaar address.
+- If the IFSC code appears invalid or uncertain, return null and mention manual verification in ocr_confidence_notes.
 
 Return ONLY valid JSON with these exact keys:
 candidate_full_name
@@ -95,10 +128,15 @@ Rules:
 4. PAN must be uppercase.
 5. Return null for unknown values.
 6. Use "Verified" if extraction is reliable, otherwise "Needs Correction".
-7. If a single-word name is found, put it in candidate_full_name and first_name.
-8. Use father's/husband's name as middle_name when clearly available.
-9. Ignore words like DISTRICT, STATE, PIN CODE, ADDRESS as candidate names.
-10. Select the bank account number associated with labels like ACCOUNT NO, A/C NUMBER, ACCOUNT NUMBER.
+7. Use father's/husband's name as middle_name when clearly available.
+8. Ignore words like DISTRICT, STATE, PIN CODE and ADDRESS as candidate names.
+9. Select the bank account number associated with labels like ACCOUNT NO, A/C NUMBER and ACCOUNT NUMBER.
+
+HR FEEDBACK NOTES:
+{feedback_notes}
+
+CURRENT VERIFIED FIELD VALUES:
+{current_values_json}
 
 OCR TEXT:
 {ocr_text}
@@ -131,15 +169,14 @@ OCR TEXT:
     if not output_text:
         raise Exception("No output text returned from OpenAI.")
 
-    # Remove markdown code fences if present
     output_text = re.sub(
-        r"^```json\s*",
+        r"^```json\\s*",
         "",
         output_text.strip(),
         flags=re.IGNORECASE,
     )
-    output_text = re.sub(r"^```\s*", "", output_text.strip())
-    output_text = re.sub(r"\s*```$", "", output_text.strip())
+    output_text = re.sub(r"^```\\s*", "", output_text.strip())
+    output_text = re.sub(r"\\s*```$", "", output_text.strip())
 
     parsed = json.loads(output_text)
 
@@ -147,7 +184,6 @@ OCR TEXT:
 
 
 def set_if_present(doc, fieldname, value):
-    """Set field value only if the field exists and value is not empty."""
     if value is None:
         return
 
@@ -164,18 +200,15 @@ def set_if_present(doc, fieldname, value):
 
 @frappe.whitelist()
 def process_employee_intake(docname):
-    """Main function called by the Server Script."""
     doc = frappe.get_doc("Employee Intake Form", docname)
 
     try:
-        # Start process
         doc.db_set("ocr_process_status", "Processing")
         doc.db_set(
             "ocr_process_log",
             "Running Google Vision OCR and OpenAI extraction..."
         )
 
-        # Read Google Vision API key
         ocr_settings = frappe.get_doc("OCR Settings")
         vision_api_key = ocr_settings.get_password(
             "google_vision_api_key",
@@ -185,7 +218,6 @@ def process_employee_intake(docname):
         if not vision_api_key:
             raise Exception("Google Vision API key not found in OCR Settings.")
 
-        # Documents to OCR
         documents = [
             ("AADHAAR FRONT", doc.aadhaar_card),
             ("AADHAAR BACK", doc.aadhaar_card_back),
@@ -209,13 +241,22 @@ def process_employee_intake(docname):
 
         combined_ocr = "\n\n".join(parts)
 
-        # Save raw OCR text
         set_if_present(doc, "ocr_raw_text", combined_ocr)
 
-        # Run AI extraction
-        ai_output_json, ai_data = call_openai(combined_ocr)
+        feedback_notes = doc.get("ai_feedback_notes") or ""
 
-        # Save debug fields
+        current_values = {}
+        for fieldname in TARGET_FIELDS:
+            if fieldname in ("ocr_verification_status", "ocr_confidence_notes"):
+                continue
+            current_values[fieldname] = doc.get(fieldname)
+
+        ai_output_json, ai_data = call_openai(
+            combined_ocr,
+            feedback_notes,
+            current_values
+        )
+
         set_if_present(doc, "ai_output_json", ai_output_json)
         set_if_present(
             doc,
@@ -224,32 +265,10 @@ def process_employee_intake(docname):
         )
         set_if_present(doc, "final_verified_json", ai_output_json)
 
-        # Fields to populate
-        target_fields = [
-            "candidate_full_name",
-            "first_name",
-            "middle_name",
-            "last_name",
-            "gender",
-            "date_of_birth",
-            "aadhaar_birth_year",
-            "aadhaar_number",
-            "aadhaar_address",
-            "pan_number",
-            "bank_name",
-            "bank_account_number",
-            "ifsc_code",
-            "uan_number",
-            "esic_number",
-            "ocr_verification_status",
-            "ocr_confidence_notes",
-        ]
-
-        for fieldname in target_fields:
+        for fieldname in TARGET_FIELDS:
             if fieldname in ai_data:
                 set_if_present(doc, fieldname, ai_data.get(fieldname))
 
-        # Mark success
         doc.db_set("ocr_process_status", "Completed")
         doc.db_set(
             "ocr_process_log",
@@ -257,7 +276,7 @@ def process_employee_intake(docname):
         )
 
     except Exception:
-        # Save traceback
-        set_if_present(doc, "ai_processing_log", frappe.get_traceback())
+        traceback = frappe.get_traceback()
+        set_if_present(doc, "ai_processing_log", traceback)
         doc.db_set("ocr_process_status", "Failed")
-        doc.db_set("ocr_process_log", frappe.get_traceback())
+        doc.db_set("ocr_process_log", traceback)
