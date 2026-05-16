@@ -1,6 +1,6 @@
 # redanchor_onboarding/redanchor_onboarding/api.py
 
-````python
+python
 import base64
 import json
 import re
