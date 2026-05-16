@@ -469,7 +469,6 @@ def process_employee_intake(docname):
         set_if_present(doc, "ai_processing_log", traceback)
         doc.db_set("ocr_process_status", "Failed")
         doc.db_set("ocr_process_log", traceback)
-````
 
 ## Installation Notes
 
