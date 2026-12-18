@@ -1,0 +1,95 @@
+"""Queue only a separately approved, private scan-copy upload."""
+import hashlib
+import re
+
+import frappe
+
+INTAKE = "Employee Intake Form"
+SCAN_FIELD = "custom_scan_copy"
+STATE_FIELDS = ("custom_scan_file", "custom_scan_digest", "custom_scan_status")
+OUTCOMES = {"Review required", "Suggestions ready", "Scan unavailable"}
+
+
+def prepared_file(file):
+    if (file.attached_to_doctype != INTAKE or file.attached_to_field != SCAN_FIELD
+        or not file.is_private or not file.attached_to_name):
+        return None
+    path = file.file_url or ""
+    if not re.fullmatch(r"/private/files/[A-Za-z0-9_.%-]+[.]png", path):
+        return None
+    limit = 2 * 1024 * 1024
+    if not isinstance(file.file_size, int) or not 0 < file.file_size <= limit:
+        return None
+    payload = file.get_content()
+    if not isinstance(payload, bytes) or not 0 < len(payload) <= limit or not payload.startswith(bytes.fromhex("89504e470d0a1a0a")):
+        return None
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest in frappe.conf.get("redanchor_scan_approved_digests", []):
+        return path, digest
+    return None
+
+
+def protect_scan_metadata(doc, method=None):
+    previous = doc.get_doc_before_save()
+    if any(doc.get(key) != (previous.get(key) if previous else None) for key in STATE_FIELDS):
+        frappe.throw("Scan metadata is maintained by the scan service.", frappe.PermissionError)
+
+
+def queue_scan_copy(file, method=None):
+    if not frappe.conf.get("redanchor_scan_enabled") or file.attached_to_doctype != INTAKE or file.attached_to_field != SCAN_FIELD:
+        return
+    if "HR Manager" not in frappe.get_roles():
+        frappe.throw("An HR Manager must upload a scan copy.", frappe.PermissionError)
+    draft = frappe.get_doc(INTAKE, file.attached_to_name, for_update=True)
+    draft.check_permission("write")
+    if draft.docstatus != 0 or draft.created_employee:
+        frappe.throw("Upload a scan copy to an editable intake draft.")
+    approved = prepared_file(file)
+    if not approved:
+        frappe.throw("This file is outside the approved scan-copy allowlist.")
+    if draft.custom_scan_digest == approved[1]:
+        return
+    if draft.custom_scan_status in ("Queued", "Scanning"):
+        frappe.throw("Wait for the current scan to finish.")
+    draft.db_set({"custom_scan_file": file.name, "custom_scan_digest": approved[1], "custom_scan_status": "Queued"})
+
+
+def require_worker():
+    account = frappe.conf.get("redanchor_scan_worker")
+    if not frappe.conf.get("redanchor_scan_enabled") or not account or frappe.session.user != account:
+        frappe.throw("Scan service access denied.", frappe.PermissionError)
+
+
+@frappe.whitelist(methods=["POST"])
+def claim_scan():
+    require_worker()
+    records = frappe.get_list(INTAKE, filters={"docstatus": 0, "custom_scan_status": "Queued"},
+                              fields=["name"], order_by="modified asc", page_length=1)
+    if not records:
+        return None
+    draft = frappe.get_doc(INTAKE, records[0].name, for_update=True)
+    draft.check_permission("write")
+    if draft.docstatus != 0 or draft.created_employee or draft.custom_scan_status != "Queued":
+        return None
+    file = frappe.get_doc("File", draft.custom_scan_file, check_permission="read")
+    approved = prepared_file(file)
+    if file.attached_to_name != draft.name or not approved or approved[1] != draft.custom_scan_digest:
+        draft.db_set("custom_scan_status", "Scan unavailable")
+        return None
+    draft.db_set("custom_scan_status", "Scanning")
+    return {"name": draft.name, "url": approved[0], "sha256": approved[1], "modified": str(draft.modified)}
+
+
+@frappe.whitelist(methods=["POST"])
+def finish_scan(docname, digest, reviewed_modified, status):
+    require_worker()
+    if status not in OUTCOMES:
+        frappe.throw("Invalid scan status.")
+    draft = frappe.get_doc(INTAKE, docname, for_update=True)
+    draft.check_permission("write")
+    if draft.docstatus != 0 or draft.created_employee or draft.custom_scan_status != "Scanning":
+        return {"saved": False}
+    if draft.custom_scan_digest != digest or str(draft.modified) != reviewed_modified:
+        return {"saved": False}
+    draft.db_set("custom_scan_status", status)
+    return {"saved": True}
