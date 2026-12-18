@@ -1,12 +1,15 @@
 """Queue only a separately approved, private scan-copy upload."""
 import hashlib
+import json
 import re
 
 import frappe
 
+from .scan_results import agreed_suggestions
+
 INTAKE = "Employee Intake Form"
 SCAN_FIELD = "custom_scan_copy"
-STATE_FIELDS = ("custom_scan_file", "custom_scan_digest", "custom_scan_status")
+STATE_FIELDS = ("custom_scan_file", "custom_scan_digest", "custom_scan_status", "custom_scan_suggestions")
 OUTCOMES = {"Review required", "Suggestions ready", "Scan unavailable"}
 
 
@@ -51,7 +54,7 @@ def queue_scan_copy(file, method=None):
         return
     if draft.custom_scan_status in ("Queued", "Scanning"):
         frappe.throw("Wait for the current scan to finish.")
-    draft.db_set({"custom_scan_file": file.name, "custom_scan_digest": approved[1], "custom_scan_status": "Queued"})
+    draft.db_set({"custom_scan_file": file.name, "custom_scan_digest": approved[1], "custom_scan_status": "Queued", "custom_scan_suggestions": None})
 
 
 def require_worker():
@@ -81,7 +84,7 @@ def claim_scan():
 
 
 @frappe.whitelist(methods=["POST"])
-def finish_scan(docname, digest, reviewed_modified, status):
+def finish_scan(docname, digest, reviewed_modified, status, readings=None):
     require_worker()
     if status not in OUTCOMES:
         frappe.throw("Invalid scan status.")
@@ -89,7 +92,14 @@ def finish_scan(docname, digest, reviewed_modified, status):
     draft.check_permission("write")
     if draft.docstatus != 0 or draft.created_employee or draft.custom_scan_status != "Scanning":
         return {"saved": False}
-    if draft.custom_scan_digest != digest or str(draft.modified) != reviewed_modified:
+    if draft.custom_scan_digest != digest:
         return {"saved": False}
-    draft.db_set("custom_scan_status", status)
+    if str(draft.modified) != reviewed_modified:
+        draft.db_set({"custom_scan_status": "Review required", "custom_scan_suggestions": None})
+        return {"saved": False}
+    suggestions = agreed_suggestions(readings) if status != "Scan unavailable" else {}
+    if status != "Scan unavailable":
+        status = "Suggestions ready" if suggestions else "Review required"
+    draft.db_set({"custom_scan_status": status, "custom_scan_suggestions":
+                  json.dumps(suggestions, ensure_ascii=False) if suggestions else None})
     return {"saved": True}

@@ -1,7 +1,13 @@
 frappe.ui.form.on("Employee Intake Form", {
     refresh(frm) {
-        if (frm.is_new() || frm.doc.docstatus !== 0 || frm.doc.created_employee ||
-            !frappe.user.has_role("HR Manager")) return;
+        const editableByHR = frm.doc.docstatus === 0 && !frm.doc.created_employee &&
+            frappe.user.has_role("HR Manager");
+
+        // Retain the existing internal Aadhaar field. Only HR drafts get an editable control.
+        if (frm.fields_dict.aadhaar_number) {
+            frm.set_df_property("aadhaar_number", "read_only", editableByHR ? 0 : 1);
+        }
+        if (frm.is_new() || !editableByHR) return;
 
         frm.add_custom_button(__("Approve & Create Employee"), () => {
             if (frm.is_dirty()) {
