@@ -68,7 +68,7 @@ def approve_and_create_employee(docname, reviewed_modified):
         frappe.throw("Check the verified date of birth and joining date.")
 
     employee = frappe.new_doc("Employee")
-    employee.update({"status": "Active", **fields})
+    employee.update({"status": "Inactive", **fields})
     missing_native = employee._get_missing_mandatory_fields()
     if missing_native:
         frappe.throw("Complete the required Employee fields: " + ", ".join(field for field, _ in missing_native))
