@@ -3,6 +3,9 @@ import hashlib
 import json
 import re
 
+SCAN_WORKER = "onboarding-scan-worker@redanchor.in"
+SCAN_ROLE = "Onboarding Scan Worker"
+
 import frappe
 
 from .scan_results import agreed_suggestions
@@ -28,7 +31,7 @@ def prepared_file(file):
         return None
     digest = hashlib.sha256(payload).hexdigest()
     if digest in frappe.conf.get("redanchor_scan_approved_digests", []):
-        return path, digest
+        return path, digest, payload
     return None
 
 
@@ -59,29 +62,51 @@ def queue_scan_copy(file, method=None):
 
 def require_worker():
     account = frappe.conf.get("redanchor_scan_worker")
-    if not frappe.conf.get("redanchor_scan_enabled") or not account or frappe.session.user != account:
+    if (not frappe.conf.get("redanchor_scan_enabled") or account != SCAN_WORKER
+        or frappe.session.user != SCAN_WORKER or SCAN_ROLE not in frappe.get_roles()):
         frappe.throw("Scan service access denied.", frappe.PermissionError)
 
 
 @frappe.whitelist(methods=["POST"])
 def claim_scan():
     require_worker()
-    records = frappe.get_list(INTAKE, filters={"docstatus": 0, "custom_scan_status": "Queued"},
+    records = frappe.get_all(INTAKE, filters={"docstatus": 0, "custom_scan_status": "Queued"},
                               fields=["name"], order_by="modified asc", page_length=1)
     if not records:
         return None
     draft = frappe.get_doc(INTAKE, records[0].name, for_update=True)
-    draft.check_permission("write")
     if draft.docstatus != 0 or draft.created_employee or draft.custom_scan_status != "Queued":
         return None
-    file = frappe.get_doc("File", draft.custom_scan_file, check_permission="read")
+    file = frappe.get_doc("File", draft.custom_scan_file)
     approved = prepared_file(file)
     if file.attached_to_name != draft.name or not approved or approved[1] != draft.custom_scan_digest:
         draft.db_set("custom_scan_status", "Scan unavailable")
         return None
     draft.db_set("custom_scan_status", "Scanning")
-    return {"name": draft.name, "url": approved[0], "sha256": approved[1], "modified": str(draft.modified)}
+    return {"name": draft.name, "sha256": approved[1], "modified": str(draft.modified)}
 
+
+
+@frappe.whitelist(methods=["GET"])
+def read_approved_scan(docname, digest, reviewed_modified):
+    require_worker()
+    if (not isinstance(docname, str) or not 1 <= len(docname) <= 140
+        or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        frappe.throw("Scan service access denied.", frappe.PermissionError)
+    draft = frappe.get_doc(INTAKE, docname, for_update=True)
+    if (draft.docstatus != 0 or draft.created_employee or draft.custom_scan_status != "Scanning"
+        or draft.custom_scan_digest != digest or str(draft.modified) != reviewed_modified):
+        frappe.throw("Scan service access denied.", frappe.PermissionError)
+    file = frappe.get_doc("File", draft.custom_scan_file)
+    approved = prepared_file(file)
+    if file.attached_to_name != draft.name or not approved or approved[1] != digest:
+        frappe.throw("Scan service access denied.", frappe.PermissionError)
+    frappe.local.response.update({
+        "type": "download",
+        "filename": "approved-scan.png",
+        "filecontent": approved[2],
+        "display_content_as": "attachment",
+    })
 
 @frappe.whitelist(methods=["POST"])
 def finish_scan(docname, digest, reviewed_modified, status, readings=None):
@@ -89,7 +114,6 @@ def finish_scan(docname, digest, reviewed_modified, status, readings=None):
     if status not in OUTCOMES:
         frappe.throw("Invalid scan status.")
     draft = frappe.get_doc(INTAKE, docname, for_update=True)
-    draft.check_permission("write")
     if draft.docstatus != 0 or draft.created_employee or draft.custom_scan_status != "Scanning":
         return {"saved": False}
     if draft.custom_scan_digest != digest:
