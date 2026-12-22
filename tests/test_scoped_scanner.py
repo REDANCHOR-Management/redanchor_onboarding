@@ -1,4 +1,4 @@
-import datetime, hashlib, importlib.util, pathlib, sys, types, unittest
+import base64, datetime, hashlib, importlib.util, pathlib, sys, types, unittest
 from unittest.mock import Mock
 ROOT=pathlib.Path(__file__).resolve().parents[1]/"redanchor_onboarding"
 class Refused(Exception):pass
@@ -38,13 +38,24 @@ class ScopedScanner(unittest.TestCase):
  def test_claim_copy_read_finish(self):
   result=self.claim();self.assertEqual(set(result),{"name","sha256","modified"})
   self.assertEqual(self.d.custom_scan_status,"Scanning");self.assertIsNone(self.claim())
-  self.read();self.assertEqual(self.f.local.response["filecontent"],self.raw)
-  self.assertEqual(self.f.local.response["filename"],"approved-scan.png")
+  result=self.read();self.assertEqual(set(result),{"mime_type","sha256","data"})
+  self.assertEqual(base64.b64decode(result["data"]),self.raw)
+  self.assertEqual(result["sha256"],self.digest)
+  self.assertEqual(result["mime_type"],"image/png")
+  self.assertEqual(self.f.local.response,{})
   readings=[{"readable":True,"first_name":"Mira","middle_name":None,"last_name":"Fictional","date_of_birth":None}]*2
   self.assertTrue(self.s.finish_scan(self.d.name,self.digest,str(self.d.modified),"Review required",readings)["saved"])
   self.assertEqual(self.d.custom_scan_status,"Suggestions ready")
   self.assertNotIn("date_of_birth",self.d.custom_scan_suggestions)
   self.d.check_permission.assert_not_called()
+ def test_json_read_keeps_review_claim_open(self):
+  self.claim();stamp=self.d.modified
+  first=self.read();second=self.read()
+  self.assertEqual(first,second)
+  self.assertEqual(self.d.modified,stamp)
+  self.assertEqual(self.d.custom_scan_status,"Scanning")
+  self.assertFalse(self.d.get("custom_scan_suggestions"))
+  self.assertEqual(self.f.local.response,{})
  def test_wrong_identity(self):
   self.f.session.user="info@redanchor.in"
   with self.assertRaises(Refused):self.claim()
