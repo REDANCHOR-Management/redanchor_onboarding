@@ -1,4 +1,5 @@
 """Queue only a separately approved, private scan-copy upload."""
+import base64
 import hashlib
 import json
 import re
@@ -101,12 +102,12 @@ def read_approved_scan(docname, digest, reviewed_modified):
     approved = prepared_file(file)
     if file.attached_to_name != draft.name or not approved or approved[1] != digest:
         frappe.throw("Scan service access denied.", frappe.PermissionError)
-    frappe.local.response.update({
-        "type": "download",
-        "filename": "approved-scan.png",
-        "filecontent": approved[2],
-        "display_content_as": "attachment",
-    })
+    # JSON keeps approved bytes out of n8n's persistent binary-data manager.
+    return {
+        "mime_type": "image/png",
+        "sha256": approved[1],
+        "data": base64.b64encode(approved[2]).decode("ascii"),
+    }
 
 @frappe.whitelist(methods=["POST"])
 def finish_scan(docname, digest, reviewed_modified, status, readings=None):
