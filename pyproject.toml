@@ -27,7 +27,7 @@ include-package-data = true
 include = ["redanchor_onboarding*"]
 
 [tool.setuptools.package-data]
-redanchor_onboarding = ["public/js/*.js"]
+redanchor_onboarding = ["public/js/*.js", "tessdata/eng.traineddata", "tessdata/LICENSE"]
 
 [tool.bench.frappe-dependencies]
 frappe = ">=16.0.0-dev,<17.0.0"

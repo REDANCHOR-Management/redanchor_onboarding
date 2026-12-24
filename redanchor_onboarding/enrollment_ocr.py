@@ -161,11 +161,22 @@ def local_pages(data):
         yield ImageOps.exif_transpose(image).convert("L")
 
 
+def language_data_directory(tessdata=None):
+    if tessdata is None:
+        directory = Path(__file__).resolve().parent / "tessdata"
+    elif isinstance(tessdata, str) and Path(tessdata).is_absolute():
+        directory = Path(tessdata)
+    else:
+        raise ScanUnavailable()
+    if not (directory / "eng.traineddata").is_file():
+        raise ScanUnavailable()
+    return str(directory)
+
+
 def read_document(data, tessdata):
     """Return bounded high-confidence OCR lines grouped by page."""
     from tesserocr import PyTessBaseAPI, PSM, RIL
-    if not isinstance(tessdata, str) or not Path(tessdata).is_absolute():
-        raise ScanUnavailable()
+    tessdata = language_data_directory(tessdata)
     try:
         with PyTessBaseAPI(path=tessdata, lang="eng", psm=PSM.AUTO) as engine:
             for page in local_pages(data):
