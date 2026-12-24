@@ -8,7 +8,7 @@ app_license = "MIT"
 doctype_js = {"Employee Intake Form": "public/js/intake_approval.js"}
 
 doc_events = {
-    "File": {"after_insert": "redanchor_onboarding.upload_trigger.queue_scan_copy"},
+    "File": {"after_insert": "redanchor_onboarding.upload_trigger.validate_scan_copy_upload"},
     "Employee Intake Form": {
         "before_validate": [
             "redanchor_onboarding.approval.protect_employee_link",

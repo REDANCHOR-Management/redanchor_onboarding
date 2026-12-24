@@ -24,6 +24,8 @@ def install_scan_fields():
              "read_only": 1, "no_copy": 1, "insert_after": "custom_scan_status"},
             {"fieldname": "custom_scan_file", "label": "Scan file reference", "fieldtype": "Data",
              "read_only": 1, "hidden": 1, "no_copy": 1, "insert_after": "custom_scan_suggestions"},
+            {"fieldname": "custom_scan_preview", "label": "Scan preview review record", "fieldtype": "Small Text",
+             "read_only": 1, "hidden": 1, "no_copy": 1, "insert_after": "custom_scan_digest"},
             {"fieldname": "custom_scan_digest", "label": "Scan copy digest", "fieldtype": "Data",
              "read_only": 1, "hidden": 1, "no_copy": 1, "insert_after": "custom_scan_file"},
         ]
