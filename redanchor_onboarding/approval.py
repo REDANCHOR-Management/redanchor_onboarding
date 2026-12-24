@@ -35,6 +35,11 @@ REQUIRED = (
 
 @frappe.whitelist(methods=["POST"])
 def approve_and_create_employee(docname, reviewed_modified):
+    mode = "later" if frappe.conf.get("redanchor_unified_intake_enabled") is True else None
+    return _approve_employee(docname, reviewed_modified, bank_mode=mode)
+
+
+def _approve_employee(docname, reviewed_modified, *, bank_mode=None):
     frappe.only_for("HR Manager")
     if not frappe.conf.get("redanchor_intake_approval_enabled"):
         frappe.throw("Employee creation from intake is disabled.")
@@ -44,7 +49,11 @@ def approve_and_create_employee(docname, reviewed_modified):
     if intake.created_employee:
         linked = frappe.get_doc("Employee", intake.created_employee)
         linked.check_permission("read")
-        return {"employee": linked.name, "created": False}
+        result = {"employee": linked.name, "created": False}
+        if bank_mode is not None:
+            from .enrollment_bank import bank_receipt
+            result.update(bank_receipt(linked))
+        return result
     if not reviewed_modified or intake.modified != get_datetime(reviewed_modified):
         frappe.throw("This intake changed. Reload and review the saved form.")
     if intake.docstatus != 0:
@@ -69,6 +78,9 @@ def approve_and_create_employee(docname, reviewed_modified):
 
     employee = frappe.new_doc("Employee")
     employee.update({"status": "Inactive", **fields})
+    if bank_mode is not None:
+        from .enrollment_bank import set_reviewed_bank_details
+        set_reviewed_bank_details(intake, employee, bank_mode)
     missing_native = employee._get_missing_mandatory_fields()
     if missing_native:
         frappe.throw("Complete the required Employee fields: " + ", ".join(field for field, _ in missing_native))
@@ -77,10 +89,16 @@ def approve_and_create_employee(docname, reviewed_modified):
     try:
         intake.created_employee = employee.name
         intake.verification_status = "Verified"
+        if bank_mode is not None:
+            intake.custom_enrollment_bank_approved = 1
         intake.save()
     finally:
         frappe.flags.pop(_APPROVAL_FLAG, None)
-    return {"employee": employee.name, "created": True}
+    result = {"employee": employee.name, "created": True}
+    if bank_mode is not None:
+        from .enrollment_bank import bank_receipt
+        result.update(bank_receipt(employee))
+    return result
 
 
 def protect_employee_link(doc, method=None):
@@ -90,9 +108,19 @@ def protect_employee_link(doc, method=None):
     new = doc.get("created_employee") or None
     old_status = previous.get("verification_status") if previous else None
     new_status = doc.get("verification_status")
+    old_bank_approved = previous.get("custom_enrollment_bank_approved") if previous else 0
+    new_bank_approved = doc.get("custom_enrollment_bank_approved") or 0
+    if bool(old_bank_approved) != bool(new_bank_approved) and not (
+        not old_bank_approved and not old and new and
+        frappe.flags.get(_APPROVAL_FLAG) == (doc.name, new)
+    ):
+        frappe.throw("Use the approval action to lock the reviewed bank details.", frappe.PermissionError)
     changed_verification = old_status != new_status and "Verified" in (old_status, new_status)
     if old and any(doc.get(field) != previous.get(field) for field in (
-        *FIELD_MAP, "custom_offline_aadhaar_verified"
+        *FIELD_MAP, "custom_offline_aadhaar_verified", *(
+            ("custom_enrollment_bank_holder", "bank_account_number", "ifsc_code", "pan_number")
+            if previous.get("custom_enrollment_bank_approved") else ()
+        ),
     )):
         frappe.throw("The approved intake is locked.", frappe.PermissionError)
     if (old or None) == new and not changed_verification:

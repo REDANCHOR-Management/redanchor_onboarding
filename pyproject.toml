@@ -15,7 +15,9 @@ requires-python = ">=3.10"
 # Python dependencies required by the app
 dependencies = [
     "opencv-python-headless",
-    "Pillow"
+    "Pillow",
+    "pypdfium2==5.16.0",
+    "tesserocr==2.13.0"
 ]
 
 [tool.setuptools]

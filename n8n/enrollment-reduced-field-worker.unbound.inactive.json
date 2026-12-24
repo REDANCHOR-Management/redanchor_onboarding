@@ -1,0 +1,220 @@
+{
+  "name": "REDANCHOR Enrollment - minimized field suggestions",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Check approved field-sheet queue",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/15 * * * * *"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Claim one reduced sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "url": "https://redanchor.m.erpnext.com/api/method/redanchor_onboarding.enrollment_review.claim_field_sheet",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "erpNextApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 12000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        240,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "name": "Prepare approved field sheet",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const claim = $input.first().json;\nconst job = claim.body?.message;\nif (claim.statusCode !== 200 || !job ||\n    !/^[a-f0-9]{32}$/.test(job.ticket ?? '') ||\n    typeof job.image !== 'string' || job.image.length > 500000 ||\n    !/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(job.image)) return [];\nconst fields = [\"first_name\",\"middle_name\",\"last_name\",\"full_name\",\"date_of_birth\",\"gender\"];\nreturn [{json: {ticket: job.ticket, request: {\n    model: 'gpt-6.2-sol', store: false, max_output_tokens: 400,\n    instructions: 'Read only the explicitly printed field values on this reduced field sheet. Use null when a value is absent, ambiguous, or not completely readable. A year alone is not a birth date. Do not infer or add anything.',\n    input: [{role: 'user', content: [{type: 'input_image', image_url: 'data:image/png;base64,' + job.image, detail: 'high'}]}],\n    text: {format: {type: 'json_schema', name: 'reviewed_fields', strict: true,\n        schema: {type: 'object', additionalProperties: false, required: fields,\n            properties: Object.fromEntries(fields.map(field => [field,{type:['string','null']}]))}}}\n}}}];"
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "name": "Read reduced sheet with OpenAI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "url": "https://api.openai.com/v1/responses",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request) }}",
+        "options": {
+          "timeout": 12000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "name": "Keep only completed structured fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst fields = [\"first_name\",\"middle_name\",\"last_name\",\"full_name\",\"date_of_birth\",\"gender\"];\nlet result = null;\nif (response.statusCode === 200 && response.body?.status === 'completed') {\n    const blocks = (response.body.output ?? []).flatMap(item => item.content ?? []);\n    const text = blocks.filter(block => block.type === 'output_text');\n    if (text.length === 1 && !blocks.some(block => block.type === 'refusal') &&\n        typeof text[0].text === 'string' && text[0].text.length <= 1500) {\n        try {\n            const data = JSON.parse(text[0].text);\n            if (data && !Array.isArray(data) && Object.keys(data).length === fields.length &&\n                fields.every(field => Object.hasOwn(data, field) &&\n                    (data[field] === null || (typeof data[field] === 'string' && data[field].length <= 80)))) result = data;\n        } catch {}\n    }\n}\nreturn [{json: {ticket: $('Prepare approved field sheet').first().json.ticket, result}}];"
+      },
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "name": "Return suggestions to the same draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "url": "https://redanchor.m.erpnext.com/api/method/redanchor_onboarding.enrollment_review.finish_field_sheet",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "erpNextApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 12000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    }
+  ],
+  "connections": {
+    "Check approved field-sheet queue": {
+      "main": [
+        [
+          {
+            "node": "Claim one reduced sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim one reduced sheet": {
+      "main": [
+        [
+          {
+            "node": "Prepare approved field sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare approved field sheet": {
+      "main": [
+        [
+          {
+            "node": "Read reduced sheet with OpenAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read reduced sheet with OpenAI": {
+      "main": [
+        [
+          {
+            "node": "Keep only completed structured fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep only completed structured fields": {
+      "main": [
+        [
+          {
+            "node": "Return suggestions to the same draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 50,
+    "timezone": "UTC",
+    "executionOrder": "v1"
+  }
+}
