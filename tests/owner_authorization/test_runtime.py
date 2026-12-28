@@ -112,6 +112,34 @@ class RuntimeTests(unittest.TestCase):
   sys.modules['email_delivery_service']=types.ModuleType('email_delivery_service');sys.modules[mod.__name__]=mod
   r.managed_mail_status(secret_key='synthetic-callback-secret',message_id='synthetic-id',status='sent')
   self.assertEqual(len(calls),1)
+ def mail_setup(self, forced_name=0):
+  account=NS(email_id='notifications@synthetic.invalid',get=lambda field:forced_name)
+  module=types.ModuleType('frappe.email.doctype.email_account.email_account')
+  module.EmailAccount=NS(find_outgoing=lambda **kw:account)
+  sys.modules[module.__name__]=module
+  calls=[]
+  frappe.get_doc=lambda *a:NS(get_formatted_email=lambda context:{'message':'synthetic rendered template'})
+  frappe.sendmail=lambda **kw:calls.append(kw) or NS(name='synthetic-queue')
+  frappe.enqueue=lambda *a,**kw:None
+  store=object.__new__(r.Store);store.actions={r.ACTION:{'label':'Unlock Bank Details'}}
+  request=NS(name='SYNTHETIC-REQUEST',requester='Pranali',action=r.ACTION,target='SYNTHETIC-A',effect=r.EFFECT,expires=2000)
+  return store,request,calls
+ def test_native_per_message_sender_preserves_address_and_retention(self):
+  store,request,calls=self.mail_setup();store.queue_mail(request,r.OWNER,'123456')
+  self.assertEqual(calls[0]['sender'],'REDANCHOR Systems <notifications@synthetic.invalid>')
+  self.assertEqual(calls[0]['recipients'],[r.OWNER]);self.assertTrue(calls[0]['redact_message_after_send'])
+  self.assertIsNone(calls[0]['communication']);self.assertEqual(calls[0]['cc'],[]);self.assertEqual(calls[0]['bcc'],[])
+ def test_forced_sender_name_stops_without_global_change_or_mail(self):
+  store,request,calls=self.mail_setup(forced_name=1)
+  with self.assertRaises(RuntimeError):store.queue_mail(request,r.OWNER,'123456')
+  self.assertEqual(calls,[])
+ def test_client_status_has_server_time(self):
+  old_service=r.service;old_stamp=r.stamp
+  try:
+   r.service=lambda:NS(status=lambda *a:{'state':'Expired','expires':1000})
+   r.stamp=lambda:1500
+   self.assertEqual(r.get_authorization_status('SYNTHETIC-REQUEST')['server_now'],1500)
+  finally:r.service=old_service;r.stamp=old_stamp
  def test_boot_flags_default_off(self):
   frappe.conf={};boot=NS();r.boot_session(boot)
   self.assertFalse(boot.owner_otp_enabled);self.assertIsNone(boot.owner_otp_pilot_employee)

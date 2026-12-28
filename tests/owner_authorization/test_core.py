@@ -36,6 +36,9 @@ class FakeStore:
  def get(self,rid):return copy.deepcopy(self.rows[rid])
  def put(self,r):self.rows[r.name]=copy.deepcopy(r)
  def pending(self,target,target_doctype="Employee"):return [self.get(r.name) for r in self.rows.values() if r.target==target and r.state=='Pending']
+ def latest(self,user,target,action,target_doctype="Employee"):
+  rows=[r for r in self.rows.values() if r.requester==user and r.target==target and r.action==action]
+  return self.get(rows[-1].name) if rows else None
  def append_event(self,e):self.events.append(copy.deepcopy(e))
  def check_request_limit(self,user,now):
   if sum(e['requester']==user and e['event']=='Email queued' and e['at']>now-3600 for e in self.events)>=10:raise PermissionError()
@@ -85,26 +88,26 @@ class Tests(unittest.TestCase):
   a=self.request();c=self.code();self.s.targets['SYNTHETIC-A']['modified']=2
   self.assertEqual(self.v.execute('Pranali',a['name'],c)['state'],'Stale');self.assertEqual(self.s.calls,0)
  def test_expiry_at_exact_boundary(self):
-  a=self.request();c=self.code();self.now+=300
+  a=self.request();c=self.code();self.now+=6000
   self.assertEqual(self.v.execute('Pranali',a['name'],c)['state'],'Expired');self.assertEqual(self.s.calls,0)
  def test_resend_cooldown(self):
   a=self.request();self.v.resend('Pranali',a['name']);self.assertEqual(len(self.s.mail),1)
  def test_resend_revokes_old_code(self):
-  a=self.request();old=self.code();self.now+=60;self.v.resend('Pranali',a['name']);new=self.code()
+  a=self.request();old=self.code();self.now+=600;self.v.resend('Pranali',a['name']);new=self.code()
   self.assertEqual(self.v.execute('Pranali',a['name'],old)['state'],'Pending')
   self.assertEqual(self.v.execute('Pranali',a['name'],new)['state'],'Consumed')
  def test_resend_preserves_attempt_budget(self):
   a=self.request()
   for _ in range(4):self.v.execute('Pranali',a['name'],'wrong')
-  self.now+=60;self.v.resend('Pranali',a['name'])
+  self.now+=600;self.v.resend('Pranali',a['name'])
   self.assertEqual(self.v.execute('Pranali',a['name'],'wrong')['state'],'Locked')
  def test_resend_does_not_reuse_same_numeric_code(self):
-  a=self.request();old=self.code();self.now+=60
+  a=self.request();old=self.code();self.now+=600
   values=iter([old, '654321']);self.v.code=lambda:next(values)
   self.v.resend('Pranali',a['name']);self.assertEqual(self.code(),'654321')
  def test_resend_cap(self):
   a=self.request()
-  for _ in range(4):self.now+=60;self.v.resend('Pranali',a['name'])
+  for _ in range(4):self.now+=600;self.v.resend('Pranali',a['name'])
   self.assertEqual(len(self.s.mail),4)
  def test_permission_rechecked(self):
   a=self.request();c=self.code();self.s.denied.add('Pranali')
@@ -133,8 +136,28 @@ class Tests(unittest.TestCase):
  def test_policy_change_revoked(self):
   a=self.request();c=self.code();r=self.s.get(a['name']);r.policy_version=2;self.s.put(r)
   self.assertEqual(self.v.execute('Pranali',a['name'],c)['state'],'Revoked')
- def test_expired_request_does_not_block_new(self):
-  a=self.request();self.now+=301;b=self.request();self.assertNotEqual(a['name'],b['name'])
+ def test_expired_reopen_never_sends_and_preserves_expiry(self):
+  a=self.request();self.now+=601;b=self.request()
+  self.assertEqual(a['name'],b['name']);self.assertEqual(b['state'],'Expired')
+  self.assertEqual(a['expires'],b['expires']);self.assertEqual(len(self.s.mail),1)
+ def test_reopen_timer_and_ten_minute_validity(self):
+  a=self.request();self.assertEqual(a['expires']-self.now,600)
+  self.now+=123;b=self.request();self.assertEqual(a['expires'],b['expires'])
+  self.assertEqual(len(self.s.mail),1)
+ def test_explicit_resend_after_status_expiry(self):
+  a=self.request();old=self.code();self.now+=600;self.v.status('Pranali',a['name'])
+  b=self.v.resend('Pranali',a['name']);self.assertEqual(b['generation'],2)
+  self.assertEqual(b['expires']-self.now,600);self.assertEqual(len(self.s.mail),2)
+  self.assertEqual(self.v.execute('Pranali',a['name'],old)['state'],'Pending')
+ def test_double_resend_queues_once(self):
+  a=self.request();self.now+=600;self.v.resend('Pranali',a['name']);self.v.resend('Pranali',a['name'])
+  self.assertEqual(len(self.s.mail),2)
+ def test_expired_resend_rechecks_record_and_permission(self):
+  a=self.request();self.now+=600;self.s.targets['SYNTHETIC-A']['modified']=2
+  self.assertEqual(self.v.resend('Pranali',a['name'])['state'],'Stale');self.assertEqual(len(self.s.mail),1)
+ def test_existing_issued_expiry_not_extended(self):
+  a=self.request();r=self.s.get(a['name']);r.expires=r.created+300;self.s.put(r)
+  self.now+=300;self.assertEqual(self.request()['state'],'Expired');self.assertEqual(len(self.s.mail),1)
  def test_redaction_removes_subject_body_and_extra_headers(self):
   raw='Subject: 123456 | REDANCHOR Authorization\r\nX-Original-Subject: 123456\r\n\r\nCode 123456'
   out=mail.redact_mime(raw);self.assertNotIn('123456',out);self.assertNotIn('X-Original-Subject',out)

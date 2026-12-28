@@ -6,6 +6,7 @@ import hmac
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from dataclasses import asdict
+from email.utils import formataddr
 import frappe
 from frappe.email.doctype.email_queue.email_queue import EmailQueue
 from frappe.rate_limiter import rate_limit
@@ -101,6 +102,11 @@ class Store:
         return [self.get(row.name) for row in frappe.get_all(REGISTER,
             filters={"target_doctype": target_doctype, "target_reference": target, "state": "Pending"}, fields=["name"])]
 
+    def latest(self, user, target, action, target_doctype):
+        rows = frappe.get_all(REGISTER, filters={"requester": user, "target_doctype": target_doctype,
+            "target_reference": target, "action": action}, fields=["name"], order_by="creation desc", limit_page_length=1)
+        return self.get(rows[0].name) if rows else None
+
     def check_request_limit(self, user, now):
         if frappe.db.count(EVENT, {"requester": user, "event": "Email queued", "event_epoch": [">", now-3600]}) >= 10:
             raise PermissionError("Hourly request limit reached")
@@ -122,7 +128,13 @@ class Store:
         rendered = template.get_formatted_email(context)
         # Subject must match locked policy, regardless of editable template subject.
         subject = f"{code} | REDANCHOR® Authorization | {self.actions[r.action]['label']}"
-        q = frappe.sendmail(recipients=[OWNER], subject=subject, message=rendered["message"],
+        from frappe.email.doctype.email_account.email_account import EmailAccount
+        account = EmailAccount.find_outgoing(match_by_doctype=REGISTER, _raise_error=True)
+        if int(account.get("always_use_account_name_as_sender_name") or 0):
+            raise RuntimeError("Outgoing account enforces its own sender name; authorization email was not queued")
+        # Native per-message From name; preserve the actual configured outgoing address/route.
+        sender = formataddr(("REDANCHOR Systems", account.email_id))
+        q = frappe.sendmail(recipients=[OWNER], sender=sender, subject=subject, message=rendered["message"],
             cc=[], bcc=[], delayed=True, reference_doctype=REGISTER, reference_name=r.name,
             communication=None, add_unsubscribe_link=False, redact_message_after_send=True)
         if not q:
@@ -172,26 +184,26 @@ def service():
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=30, seconds=60, user_based=True)
 def request_authorization(action_id, target):
-    return service().request(frappe.session.user, action_id, target)
+    return dict(service().request(frappe.session.user, action_id, target), server_now=stamp())
 
 
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=30, seconds=60, user_based=True)
 def get_authorization_status(request_id):
-    return service().status(frappe.session.user, request_id)
+    return dict(service().status(frappe.session.user, request_id), server_now=stamp())
 
 
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=10, seconds=60, user_based=True)
 def resend_authorization(request_id):
-    return service().resend(frappe.session.user, request_id)
+    return dict(service().resend(frappe.session.user, request_id), server_now=stamp())
 
 
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=10, seconds=60, user_based=True)
 def verify_and_execute(request_id, password):
     # Password field name avoids ordinary request trace capture; never echo input.
-    return service().execute(frappe.session.user, request_id, password)
+    return dict(service().execute(frappe.session.user, request_id, password), server_now=stamp())
 
 
 def scrub_queue(name, terminal=False):

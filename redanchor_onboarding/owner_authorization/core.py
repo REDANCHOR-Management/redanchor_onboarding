@@ -9,8 +9,7 @@ import uuid
 OWNER = "info@redanchor.in"
 ACTION = "PCR_BANK_UNLOCK"
 EFFECT = "Unlock bank details; reset PCR verification and payment clearance; require fresh verification. Bank account and IFSC are not edited."
-TTL = 300
-COOLDOWN = 60
+TTL = 600
 MAX_ATTEMPTS = 5
 MAX_RESENDS = 3
 
@@ -68,7 +67,11 @@ class Service:
             "outcome": outcome, "at": self.clock()})
 
     def close(self, r, state, outcome=""):
-        r.state, r.outcome, r.verifier = state, outcome, ""
+        r.state, r.outcome = state, outcome
+        # Retain only the keyed digest on expiry to prevent numeric reuse on an explicit resend.
+        # Expiry is enforced before verification; all other terminal states erase the digest.
+        if state != "Expired":
+            r.verifier = ""
         self.s.put(r)
         self.s.scrub_mail(r.name)
         self.event(r, state, outcome)
@@ -123,6 +126,10 @@ class Service:
                     if r.requester == user and r.action == action:
                         return safe_status(r)
                     raise PermissionError("An authorization request is already pending")
+            previous = self.s.latest(user, target, action, self.registry[action]["doctype"])
+            if previous and previous.state != "Consumed":
+                # Opening/reopening is idempotent, including expired requests. Only resend issues mail.
+                return safe_status(previous)
             self.s.check_request_limit(user, now)
             r = Request("AUTH-" + uuid.uuid4().hex, user, target, action,
                 fingerprint(self.s.key, snapshot), now, now + TTL, now, "",
@@ -149,15 +156,34 @@ class Service:
         r = self.owned(user, request_id)
         with self.s.atomic(user, r.target, r.target_doctype):
             r = self.owned(user, request_id)
-            if not self.current(r, user):
-                return safe_status(r)
             now = self.clock()
-            if now - r.last_send < COOLDOWN or r.resends >= MAX_RESENDS:
-                return dict(safe_status(r), message="Resend limit reached; wait or request again after expiry")
+            self.current(r, user)  # closes a just-expired generation without extending it
+            if r.state == "Pending":
+                return dict(safe_status(r), message="Resend is available after this code expires")
+            if r.state != "Expired":
+                return safe_status(r)
+            if r.resends >= MAX_RESENDS:
+                return dict(safe_status(r), message="Resend limit reached; contact the owner")
+            definition = self.registry.get(r.action)
+            if not definition or r.policy_version != definition["version"] or r.effect != definition["effect"] or r.target_doctype != definition["doctype"]:
+                self.close(r, "Revoked", "Action policy changed")
+                return safe_status(r)
+            try:
+                snapshot = self.s.snapshot(user, r.target, r.action)
+            except PermissionError:
+                self.close(r, "Revoked", "Permission or eligibility changed")
+                return safe_status(r)
+            if not hmac.compare_digest(r.binding, fingerprint(self.s.key, snapshot)):
+                self.close(r, "Stale", "Record changed; new approval required")
+                return safe_status(r)
+            for other in self.s.pending(r.target, r.target_doctype):
+                if other.name != r.name and self.current(other, other.requester):
+                    raise PermissionError("An authorization request is already pending")
             self.s.check_request_limit(user, now)
             from copy import copy
             previous = copy(r)
             self.s.scrub_mail(r.name)
+            r.state, r.outcome = "Pending", ""
             r.generation += 1
             r.resends += 1
             r.last_send = now
