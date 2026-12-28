@@ -130,7 +130,7 @@ def finish_field_sheet(ticket, result=None):
 @frappe.whitelist()
 def read_field_sheet_result(docname, ticket):
     from .enrollment_documents import editable_draft, require_hr
-    require_hr()
+    require_hr(docname)
     doc = editable_draft(docname)
     job = frappe.cache.get_value(cache_key(ticket)) if ticket_is_valid(ticket) else None
     if not job or job["docname"] != doc.name or job["modified"] != str(doc.modified):

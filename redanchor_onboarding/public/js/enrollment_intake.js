@@ -1,7 +1,9 @@
 (() => {
     const api = "redanchor_onboarding.enrollment_documents.";
     const pilotFields = ["custom_scan_copy", "custom_scan_status", "custom_scan_suggestions"];
-    const formerUploads = ["aadhaar_card", "aadhaar_card_back", "bank_passbook__cancelled_cheque"];
+    const formerUploads = ["aadhaar_card", "aadhaar_card_back", "bank_passbook__cancelled_cheque", "pan_card", "latest_salary_slip"];
+    const manualFields = ["aadhaar_number", "aadhaar_address", "bank_name", "bank_account_number",
+        "ifsc_code", "pan_number", "custom_enrollment_bank_holder", "custom_enrollment_pin_code"];
     const area = "custom_enrollment_documents";
     const fields = {
         first_name: "custom_hr_first_name", middle_name: "custom_hr_middle_name",
@@ -51,6 +53,16 @@
         return response.message;
     }
 
+    function syncReview(frm, result) {
+        const state = result.review_state;
+        if (!state) return;
+        // db_set advances the draft version. Keep Desk and the next native Save on the same revision.
+        for (const key of ["modified", "modified_by", "custom_enrollment_aadhaar_file",
+            "custom_enrollment_aadhaar_digest", "custom_enrollment_review_ticket",
+            "custom_offline_aadhaar_verified"]) frm.doc[key] = state[key];
+        frm.refresh_field("custom_offline_aadhaar_verified");
+    }
+
     async function reconcileFieldSheet(frm, result) {
         if (!result.review_ticket) return;
         const request = {docname: frm.doc.name, ticket: result.review_ticket};
@@ -78,14 +90,19 @@
     async function showSuggestions(frm, result, feedback) {
         const copy = result.suggestions ?? {};
         const updated = {};
+        let preserved = false;
         for (const [key, name] of Object.entries(fields)) {
-            if (copy[key] && frm.fields_dict[name] && !frm.doc[name]) updated[name] = copy[key];
+            if (!copy[key] || !frm.fields_dict[name]) continue;
+            if (!frm.doc[name]) updated[name] = copy[key];
+            else if (frm.doc[name] !== copy[key]) preserved = true;
         }
         if (copy.address && !frm.doc.custom_intake_permanent_address && frm.fields_dict.custom_intake_permanent_address) {
             updated.custom_intake_permanent_address = copy.address;
         }
         if (Object.keys(updated).length) await frm.set_value(updated);
         const context = [__("Review the suggestions and complete any missing details.")];
+        if (preserved) context.push(__("Existing entries were kept. Check them against the documents."));
+        if (result.uncertain?.length) context.push(__("Details that differed across documents need manual review."));
         if (copy.full_name && !copy.first_name) context.push(__("Name as printed: {0}", [copy.full_name]));
         if (result.documents?.some(file => file.status !== "Review")) {
             context.push(__("Some files need a clearer photo or manual entry."));
@@ -120,21 +137,29 @@
     }
 
     async function loadPanel(frm) {
-        const response = await frappe.call({method: api + "enrollment_options", args: {docname: frm.doc.name}});
-        if (!response.message?.enabled || frm.doc.docstatus !== 0 || frm.doc.created_employee) return;
+        const original = frm.doc.name;
+        const response = await frappe.call({method: api + "enrollment_options", args: {docname: original}});
+        if (original !== frm.doc.name || !response.message?.enabled || frm.doc.docstatus !== 0 || frm.doc.created_employee) return;
         const data = response.message;
         hide(frm, formerUploads);
-        for (const fieldname of [area, "custom_enrollment_bank_holder", "custom_enrollment_pin_code"]) {
-            if (frm.fields_dict[fieldname]) frm.set_df_property(fieldname, "hidden", 0);
-        }
-        for (const name of ["bank_account_number", "ifsc_code", "pan_number", "aadhaar_number", "aadhaar_address"]) {
-            if (frm.fields_dict[name]) frm.set_df_property(name, "read_only", 0);
-        }
+        // The older draft script hides this entire section. Show only reviewed HR inputs.
+        hide(frm, ["uan_number", "esic_number", "ocr_raw_text", "ocr_process_status", "ocr_process_log",
+            "ai_output_json", "ai_processing_log", "final_verified_json", "ai_feedback_notes", "photo_processing_notes"]);
+        frm.toggle_display([area, "ocr_extracted_data_section", ...manualFields], true);
+        frm.toggle_enable(manualFields, true);
+        frm.set_df_property("ocr_extracted_data_section", "label", __("Identity and bank details"));
+        const messages = frm.layout?.message;
+        messages?.children(".form-message").filter(function () {
+            return this.textContent.includes(__("Draft saved. Use Approve & Create Employee after HR review.")) ||
+                this.textContent.trim() === __("Submit this document to confirm");
+        }).children("div").text(__("Review all details before creating an Inactive Employee."));
         frm.remove_custom_button(__("Approve & Create Employee"));
         const panel = frm.fields_dict[area].$wrapper[0];
         panel.replaceChildren();
         note(panel, __("Aadhaar photo required. Upload bank proof if you have it, or enter the bank details. PAN is optional."));
-        const uploader = button("Upload Documents", () => {
+        const uploader = button("Upload Documents", async () => {
+            if (frm.is_dirty()) await frm.save();
+            if (frm.is_dirty() || frm.doc.name !== original) return;
             new frappe.ui.FileUploader({
                 doctype: frm.doctype, docname: frm.doc.name, fieldname: area,
                 make_attachments_public: false, allow_multiple: true,
@@ -150,9 +175,11 @@
                 if (frm.is_dirty() || frm.is_new()) return;
             }
             const result = await call("scan_documents", frm, {}, {freeze:true});
-            if (result) {
+            if (result && original === frm.doc.name) {
+                syncReview(frm, result);
                 if (result.review_ticket) feedback.textContent = __("Checking the readable fields.");
                 await reconcileFieldSheet(frm, result);
+                if (original !== frm.doc.name || frm.doc.modified !== result.review_state.modified) return;
                 await showSuggestions(frm, result, feedback);
                 const manual = panel.querySelector("select");
                 if (manual) manual.hidden = Boolean(result.aadhaar_selected);
@@ -174,12 +201,12 @@
             panel.append(list);
         }
         const feedback = note(panel, data.aadhaar_selected ? __("Aadhaar photo selected.") : "");
-        if (!data.aadhaar_selected && data.documents?.some(file => file.photo)) {
+        if (data.documents?.some(file => file.photo)) {
             const field = document.createElement("select");
             field.className = "form-control input-xs mb-2";
-            field.hidden = true;
-            field.setAttribute("aria-label", __("Choose Aadhaar photo if scanning cannot identify it"));
-            field.append(new Option(__("Choose Aadhaar photo if scanning cannot identify it"), ""));
+            field.hidden = Boolean(data.aadhaar_selected);
+            field.setAttribute("aria-label", __("Choose Aadhaar photo for manual entry"));
+            field.append(new Option(__("Choose Aadhaar photo for manual entry"), ""));
             for (const file of data.documents.filter(file => file.photo)) {
                 field.append(new Option(file.name, file.id));
             }
@@ -191,23 +218,40 @@
                     if (frm.is_dirty()) return;
                 }
                 const confirmed = await call("confirm_aadhaar_photo", frm, {file_id: selected});
-                if (confirmed?.aadhaar_selected) {
+                if (confirmed?.aadhaar_selected && frm.doc.name === original) {
+                    syncReview(frm, confirmed);
                     feedback.textContent = __("Aadhaar photo selected. Verify the details before approving.");
-                    field.remove();
+                    field.hidden = true;
                 }
             });
             panel.append(field);
         }
-        frm.add_custom_button(__("Create & Verify Bank Now"), () => createEmployee(frm, "now"));
+        if (data.pcr_available) {
+            frm.add_custom_button(__("Create & Verify Bank Now"), () => createEmployee(frm, "now"));
+        } else {
+            note(panel, __("Bank verification will remain pending. The new Employee will be inactive."));
+        }
         frm.add_custom_button(__("Create & Verify Later"), () => createEmployee(frm, "later"));
     }
 
     frappe.ui.form.on("Employee Intake Form", {
         async refresh(frm) {
-            hide(frm, pilotFields);
+            hide(frm, [...pilotFields, area, "custom_enrollment_bank_holder", "custom_enrollment_pin_code"]);
+            frm.fields_dict[area]?.$wrapper?.[0]?.replaceChildren();
+            for (const label of ["Upload approved scan copy", "View scan suggestions", "Review Scan Preview",
+                "Create & Verify Bank Now", "Create & Verify Later"]) {
+                frm.remove_custom_button(__(label));
+            }
             if (frm.is_new() || frm.doc.docstatus !== 0 || frm.doc.created_employee ||
+                !frm.perm?.[0]?.write ||
                 !frappe.user.has_role("HR Manager") || !frm.fields_dict[area]) return;
             await loadPanel(frm);
+        },
+        aadhaar_number(frm) {
+            if (frm.doc.custom_enrollment_aadhaar_digest && !frm.doc.created_employee &&
+                frm.doc.docstatus === 0 && frm.doc.custom_offline_aadhaar_verified) {
+                return frm.set_value("custom_offline_aadhaar_verified", 0);
+            }
         }
     });
 })();

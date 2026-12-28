@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import frappe
 
+from .enrollment_access import pcr_available
 from .enrollment_documents import ensure_aadhaar_copy
 from .enrollment_ocr import normalize_field
 
@@ -36,7 +37,7 @@ def bank_receipt(employee):
     return {
         "bank_revision": employee.get(REVISION),
         "bank_status": "Pending",
-        "pcr_available": frappe.conf.get("redanchor_enrollment_pcr_route_verified") is True,
+        "pcr_available": pcr_available(),
     }
 
 

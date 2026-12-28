@@ -7,15 +7,17 @@ from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 from .enrollment_documents import INTAKE, UPLOAD_AREA, AADHAAR_FILE, AADHAAR_DIGEST
 from .enrollment_bank import HOLDER, REVISION
+from .enrollment_access import install_local_switch
 from .enrollment_review import TICKET
 
 SCRIPT_NAME = "REDANCHOR Onboarding - Review Scan Preview"
-PREVIOUS_SOURCE = "4d080a0ee307c89e12afed265e2d31c5fa80068f7f47abb8efd7a6dd01ced7f8"
+PREVIOUS_SOURCE = "a6ded251abc92e961bfa8d9747da21f88df4c19344ca2dbbf8ed2c429e199913"
 
 
 def install_unified_enrollment():
     if not frappe.db.exists("DocType", INTAKE):
         return
+    install_local_switch()
     create_custom_fields({
         INTAKE: [
             {"fieldname": UPLOAD_AREA, "label": "Documents", "fieldtype": "HTML",
@@ -46,7 +48,7 @@ def install_unified_enrollment():
                         "dt": INTAKE, "view": "Form", "enabled": 1, "script": source}).insert()
         return
     script = frappe.get_doc("Client Script", SCRIPT_NAME)
-    if script.dt != INTAKE or script.view != "Form":
+    if script.dt != INTAKE or script.view != "Form" or not script.enabled:
         frappe.throw("The Enrollment Client Script has a different scope.")
     if script.script == source:
         return

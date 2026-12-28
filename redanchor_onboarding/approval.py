@@ -35,8 +35,10 @@ REQUIRED = (
 
 @frappe.whitelist(methods=["POST"])
 def approve_and_create_employee(docname, reviewed_modified):
-    mode = "later" if frappe.conf.get("redanchor_unified_intake_enabled") is True else None
-    return _approve_employee(docname, reviewed_modified, bank_mode=mode)
+    from .enrollment_access import enabled
+    if enabled(docname):
+        frappe.throw("Use the creation action on the reviewed document intake.")
+    return _approve_employee(docname, reviewed_modified)
 
 
 def _approve_employee(docname, reviewed_modified, *, bank_mode=None):
@@ -67,7 +69,9 @@ def _approve_employee(docname, reviewed_modified, *, bank_mode=None):
     fields = {dst: intake.get(src) for src, dst in FIELD_MAP.items() if present(intake.get(src))}
     missing = [key for key in REQUIRED if not present(fields.get(key))]
     if missing:
-        frappe.throw("Complete these fields first: " + ", ".join(missing))
+        meta = frappe.get_meta(INTAKE)
+        labels = [meta.get_label(src) or src for src, dst in FIELD_MAP.items() if dst in missing]
+        frappe.throw("Complete these fields first: " + ", ".join(labels))
     try:
         dob = date.fromisoformat(str(fields["date_of_birth"]))
         joining = date.fromisoformat(str(fields["date_of_joining"]))
@@ -77,7 +81,7 @@ def _approve_employee(docname, reviewed_modified, *, bank_mode=None):
         frappe.throw("Check the verified date of birth and joining date.")
 
     employee = frappe.new_doc("Employee")
-    employee.update({"status": "Inactive", **fields})
+    employee.update({"status": "Inactive", "create_user_automatically": 0, **fields})
     if bank_mode is not None:
         from .enrollment_bank import set_reviewed_bank_details
         set_reviewed_bank_details(intake, employee, bank_mode)
@@ -85,6 +89,13 @@ def _approve_employee(docname, reviewed_modified, *, bank_mode=None):
     if missing_native:
         frappe.throw("Complete the required Employee fields: " + ", ".join(field for field, _ in missing_native))
     employee.insert()
+    if bank_mode is not None:
+        saved = frappe.db.get_value("Employee", employee.name, [
+            "status", "user_id", "custom_bank_verified", "custom_bank_lock", "custom_payment_clearance",
+        ], as_dict=True)
+        if (not saved or saved.status != "Inactive" or saved.user_id or saved.custom_bank_verified
+                or saved.custom_bank_lock or saved.custom_payment_clearance):
+            frappe.throw("Employee creation stopped. Check the Inactive status and bank controls.")
     frappe.flags[_APPROVAL_FLAG] = (intake.name, employee.name)
     try:
         intake.created_employee = employee.name
@@ -118,7 +129,8 @@ def protect_employee_link(doc, method=None):
     changed_verification = old_status != new_status and "Verified" in (old_status, new_status)
     if old and any(doc.get(field) != previous.get(field) for field in (
         *FIELD_MAP, "custom_offline_aadhaar_verified", *(
-            ("custom_enrollment_bank_holder", "bank_account_number", "ifsc_code", "pan_number")
+            ("custom_enrollment_bank_holder", "bank_account_number", "ifsc_code", "pan_number",
+             "bank_name", "aadhaar_address", "custom_enrollment_pin_code")
             if previous.get("custom_enrollment_bank_approved") else ()
         ),
     )):

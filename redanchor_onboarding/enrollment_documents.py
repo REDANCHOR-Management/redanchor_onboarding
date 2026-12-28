@@ -1,28 +1,27 @@
 """The single private upload area for Employee Intake Form."""
 from hashlib import sha256
 from pathlib import Path
+from time import monotonic
 
 import frappe
 from frappe.utils import get_datetime
 
+from .enrollment_access import enabled, pcr_available
 from .enrollment_ocr import MAX_BYTES, MAX_FILES, ScanUnavailable, read_document, scan_batch
 
 INTAKE = "Employee Intake Form"
 UPLOAD_AREA = "custom_enrollment_documents"
 AADHAAR_FILE = "custom_enrollment_aadhaar_file"
 AADHAAR_DIGEST = "custom_enrollment_aadhaar_digest"
-SCOPED_FIELDS = (UPLOAD_AREA, "aadhaar_card", "aadhaar_card_back", "bank_passbook__cancelled_cheque")
+SCOPED_FIELDS = (UPLOAD_AREA, "aadhaar_card", "aadhaar_card_back", "bank_passbook__cancelled_cheque", "pan_card")
 IMAGES = {".png", ".jpeg", ".jpg"}
 DOCUMENTS = IMAGES | {".pdf"}
 
 
-def enabled():
-    return frappe.conf.get("redanchor_unified_intake_enabled") is True
-
-
-def require_hr():
-    frappe.only_for("HR Manager")
-    if not enabled():
+def require_hr(docname):
+    if "HR Manager" not in frappe.get_roles():
+        frappe.throw("Only an HR Manager can scan intake documents.", frappe.PermissionError)
+    if not enabled(docname):
         frappe.throw("Document scanning is currently unavailable.")
 
 
@@ -45,11 +44,11 @@ def authorized_files(docname):
         "attached_to_doctype": INTAKE, "attached_to_name": docname,
         "attached_to_field": ("in", SCOPED_FIELDS), "is_private": 1,
     }, fields=["name", "file_name", "file_size", "attached_to_field", "modified"],
-       order_by="creation asc", page_length=MAX_FILES + 1)
+       order_by="creation asc, name asc", page_length=MAX_FILES + 1)
 
 
-def private_bytes(file_id, docname, allowed_fields=SCOPED_FIELDS):
-    entry = frappe.get_doc("File", file_id)
+def private_bytes(file_id, docname, allowed_fields=SCOPED_FIELDS, *, lock=False):
+    entry = frappe.get_doc("File", file_id, for_update=lock)
     entry.check_permission("read")
     if (entry.attached_to_doctype != INTAKE or entry.attached_to_name != docname or
         entry.attached_to_field not in allowed_fields or not entry.is_private or
@@ -71,7 +70,7 @@ def private_bytes(file_id, docname, allowed_fields=SCOPED_FIELDS):
 def validate_unified_upload(file, method=None):
     if file.attached_to_doctype != INTAKE or file.attached_to_field != UPLOAD_AREA:
         return
-    require_hr()
+    require_hr(file.attached_to_name)
     draft = editable_draft(file.attached_to_name, lock=True)
     if len(authorized_files(draft.name)) > MAX_FILES:
         frappe.throw("Keep up to six documents on this intake.")
@@ -83,104 +82,101 @@ def validate_unified_upload(file, method=None):
 
 def protect_document_review(doc, method=None):
     previous = doc.get_doc_before_save()
-    if any((previous.get(key) if previous else None) != doc.get(key) for key in (AADHAAR_FILE, AADHAAR_DIGEST, "custom_enrollment_review_ticket")):
+    if any(((previous.get(key) if previous else None) or None) != (doc.get(key) or None)
+           for key in (AADHAAR_FILE, AADHAAR_DIGEST, "custom_enrollment_review_ticket")):
         frappe.throw("Use the document action to select the Aadhaar photo.", frappe.PermissionError)
 
 
-def set_aadhaar_file(doc, file_id, data):
-    doc.db_set({AADHAAR_FILE: file_id, AADHAAR_DIGEST: sha256(data).hexdigest()}, update_modified=False)
+def document_set(docname, *, lock=False):
+    """Bind the private files to their field, record, bytes and the reviewed batch."""
+    rows = authorized_files(docname)
+    if not 0 < len(rows) <= MAX_FILES:
+        frappe.throw("Attach one to six private documents before scanning.")
+    parts, photos, originals = [], set(), {}
+    for row in rows:
+        try:
+            entry, data = private_bytes(row.name, docname, lock=lock)
+        except (ScanUnavailable, OSError, frappe.DoesNotExistError):
+            frappe.throw("Replace the unreadable attachment with a private JPG, PNG or PDF.")
+        parts.append((entry.name, entry.attached_to_field, str(entry.modified), sha256(data).hexdigest()))
+        if Path(entry.file_name).suffix.lower() in IMAGES:
+            photos.add(entry.name)
+        if not lock:
+            originals[entry.name] = data
+    return sha256(repr((docname, sorted(parts))).encode()).hexdigest(), photos, originals
+
+
+def bind_review(doc, selected, digest):
+    # Advance the native version as well, so another tab cannot approve an older selection.
+    doc.db_set({AADHAAR_FILE: selected, AADHAAR_DIGEST: digest if selected else None,
+                "custom_offline_aadhaar_verified": 0, "custom_enrollment_review_ticket": None})
+
+
+def review_state(doc):
+    return {key: doc.get(key) for key in (AADHAAR_FILE, AADHAAR_DIGEST, "modified", "modified_by",
+                                         "custom_offline_aadhaar_verified", "custom_enrollment_review_ticket")}
 
 
 def ensure_aadhaar_copy(intake):
-    try:
-        if intake.get(AADHAAR_FILE):
-            entry, data = private_bytes(intake.get(AADHAAR_FILE), intake.name)
-            if Path(entry.file_name).suffix.lower() in IMAGES and sha256(data).hexdigest() == intake.get(AADHAAR_DIGEST):
-                return
-        # The previously supported manual front-photo field is also valid when saved privately.
-        for row in authorized_files(intake.name):
-            if row.attached_to_field != "aadhaar_card" or not intake.get("aadhaar_card"):
-                continue
-            entry, _ = private_bytes(row.name, intake.name, ("aadhaar_card",))
-            if entry.file_url == intake.get("aadhaar_card") and Path(entry.file_name).suffix.lower() in IMAGES:
-                return
-    except (ScanUnavailable, OSError, frappe.DoesNotExistError):
-        pass
-    frappe.throw("Upload and identify the Aadhaar photo before creating the Employee.")
+    if not intake.get(AADHAAR_FILE):
+        frappe.throw("Choose the Aadhaar photo before creating the Employee.")
+    digest, photos, _ = document_set(intake.name, lock=True)
+    if intake.get(AADHAAR_FILE) not in photos or digest != intake.get(AADHAAR_DIGEST):
+        frappe.throw("The documents changed. Scan or choose the Aadhaar photo again, then review the details.")
 
 
 @frappe.whitelist()
 def enrollment_options(docname):
-    if not enabled() or "HR Manager" not in frappe.get_roles():
+    if "HR Manager" not in frappe.get_roles() or not enabled(docname):
         return {"enabled": False}
     doc = editable_draft(docname)
     rows = authorized_files(doc.name)
-    return {"enabled": True, "documents": [{"id": row.name, "name": row.file_name,
+    return {"enabled": True, "pcr_available": pcr_available(),
+            "documents": [{"id": row.name, "name": row.file_name,
             "photo": Path(row.file_name or "").suffix.lower() in IMAGES}
-            for row in rows[:MAX_FILES]], "aadhaar_selected": bool(doc.get(AADHAAR_FILE) or doc.get("aadhaar_card"))}
+            for row in rows[:MAX_FILES]], "aadhaar_selected": bool(doc.get(AADHAAR_FILE))}
 
 
 @frappe.whitelist(methods=["POST"])
 def scan_documents(docname, reviewed_modified):
-    require_hr()
+    require_hr(docname)
     before = editable_draft(docname)
     require_current(before, reviewed_modified)
-    rows = authorized_files(before.name)
-    if not 0 < len(rows) <= MAX_FILES:
-        frappe.throw("Attach one to six private documents before scanning.")
-    originals = {}
-    for row in rows:
-        try:
-            originals[row.name] = private_bytes(row.name, before.name)[1]
-        except (ScanUnavailable, OSError):
-            continue
-    if not originals:
-        frappe.throw("The documents could not be read. Upload a clearer file or enter the details manually.")
+    digest, photos, originals = document_set(before.name)
     tessdata = frappe.conf.get("redanchor_enrollment_tessdata")
-    result = scan_batch(list(originals.items()), lambda data: read_document(data, tessdata))
+    deadline = monotonic() + 20
+    result = scan_batch(list(originals.items()), lambda data: read_document(data, tessdata, deadline))
     after = editable_draft(docname, lock=True)
     require_current(after, reviewed_modified)
-    current_rows = authorized_files(after.name)
-    if [(x.name, x.modified) for x in current_rows] != [(x.name, x.modified) for x in rows]:
+    current, _, _ = document_set(after.name, lock=True)
+    if current != digest:
         frappe.throw("The documents changed. Scan the current attachments again.")
-    for item in result["documents"]:
-        if item["type"] != "aadhaar":
-            continue
-        source = next(row for row in rows if row.name == item["id"])
-        if Path(source.file_name).suffix.lower() in IMAGES:
-            try:
-                _, current = private_bytes(source.name, after.name)
-            except (ScanUnavailable, OSError):
-                frappe.throw("The Aadhaar photo changed. Scan the current attachments again.")
-            if current != originals[source.name]:
-                frappe.throw("The Aadhaar photo changed. Scan the current attachments again.")
-            set_aadhaar_file(after, source.name, current)
-            break
-    result["aadhaar_selected"] = bool(after.get(AADHAAR_FILE) or after.get("aadhaar_card"))
+    selected = next((item["id"] for item in result["documents"]
+                     if item["type"] == "aadhaar" and item["id"] in photos), None)
+    bind_review(after, selected, digest)
+    result["aadhaar_selected"] = bool(selected)
     from .enrollment_review import stage_review
     result["review_ticket"] = stage_review(after, result["suggestions"])
+    result["review_state"] = review_state(after)
     return result
 
 
 @frappe.whitelist(methods=["POST"])
 def confirm_aadhaar_photo(docname, file_id, reviewed_modified):
     """HR fallback when the private photo could not be classified automatically."""
-    require_hr()
+    require_hr(docname)
     draft = editable_draft(docname, lock=True)
     require_current(draft, reviewed_modified)
-    try:
-        entry, data = private_bytes(file_id, draft.name)
-        if Path(entry.file_name).suffix.lower() not in IMAGES:
-            raise ScanUnavailable()
-    except (ScanUnavailable, OSError, frappe.DoesNotExistError):
+    digest, photos, _ = document_set(draft.name, lock=True)
+    if file_id not in photos:
         frappe.throw("Choose the private Aadhaar photo from this intake.")
-    set_aadhaar_file(draft, file_id, data)
-    return {"aadhaar_selected": True}
+    bind_review(draft, file_id, digest)
+    return {"aadhaar_selected": True, "review_state": review_state(draft)}
 
 
 @frappe.whitelist(methods=["POST"])
 def create_enrollment_employee(docname, reviewed_modified, bank_mode):
-    require_hr()
+    require_hr(docname)
     if bank_mode not in {"now", "later"}:
         frappe.throw("Choose when to verify the bank details.")
     from .approval import _approve_employee

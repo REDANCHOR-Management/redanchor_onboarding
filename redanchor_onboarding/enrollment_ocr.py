@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import date
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 import re
 
 from PIL import Image, ImageOps
@@ -26,6 +27,7 @@ LABELS = {
     "aadhaar number": "aadhaar_number", "uid": "aadhaar_number",
     "account holder": "account_holder", "account holder name": "account_holder",
     "account number": "account_number", "account no": "account_number",
+    "a/c no": "account_number", "a/c number": "account_number", "account name": "account_holder",
     "ifsc": "ifsc", "ifsc code": "ifsc", "pan": "pan", "pan number": "pan",
 }
 ACCEPTED_BY_CATEGORY = {
@@ -85,7 +87,7 @@ def classify(lines):
     categories = []
     if re.search(r"\baadhaar\b|\buidai\b|unique identification authority", text):
         categories.append("aadhaar")
-    if re.search(r"\bifsc\b", text) and re.search(r"\baccount (?:number|no|holder)\b|\bpassbook\b", text):
+    if re.search(r"\bifsc\b", text) and re.search(r"\b(?:account|a/c) (?:number|no|holder|name)\b|\bpassbook\b", text):
         categories.append("bank")
     if re.search(r"\bpermanent account number\b|\bpan card\b", text):
         categories.append("pan")
@@ -101,7 +103,7 @@ def read_lines(lines):
     reading_address = False
     address_parts = []
     for line in confident:
-        match = re.fullmatch(r"([A-Za-z ]+?)[.:]\s*(.+)", line)
+        match = re.fullmatch(r"([A-Za-z/ ]+?)\.?\s*[:.-]\s*(.+)", line)
         if match:
             label, value = match.groups()
             field = LABELS.get(label.lower().strip())
@@ -173,15 +175,19 @@ def language_data_directory(tessdata=None):
     return str(directory)
 
 
-def read_document(data, tessdata):
+def read_document(data, tessdata, deadline=None):
     """Return bounded high-confidence OCR lines grouped by page."""
     from tesserocr import PyTessBaseAPI, PSM, RIL
+    if deadline is not None and monotonic() >= deadline:
+        raise ScanUnavailable()
     tessdata = language_data_directory(tessdata)
     try:
         with PyTessBaseAPI(path=tessdata, lang="eng", psm=PSM.AUTO) as engine:
             for page in local_pages(data):
                 engine.SetImage(page)
-                engine.Recognize()
+                budget_ms = 6000 if deadline is None else min(6000, int((deadline - monotonic()) * 1000))
+                if budget_ms < 1 or not engine.Recognize(timeout=budget_ms):
+                    raise ScanUnavailable()
                 iterator = engine.GetIterator()
                 lines = []
                 if iterator:
@@ -192,7 +198,7 @@ def read_document(data, tessdata):
                         if len(lines) >= 200 or not iterator.Next(RIL.TEXTLINE):
                             break
                 yield lines
-    except (OSError, ValueError, RuntimeError, Image.DecompressionBombError):
+    except (OSError, ValueError, RuntimeError, SyntaxError, OverflowError, Image.DecompressionBombError):
         raise ScanUnavailable() from None
 
 
