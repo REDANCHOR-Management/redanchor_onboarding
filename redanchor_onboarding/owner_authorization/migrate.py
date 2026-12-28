@@ -5,7 +5,7 @@ from pathlib import Path
 import frappe
 from .core import OWNER
 
-BASELINE_SHA256 = "6ba4274ffc26ed1285c9ab32f63519995a654a9b9bf1bb966a66660309577ac1"
+BASELINE_SHA256 = "44b3696fe174ffeac5a07e68233fe76b600fb61ae4af061398fa171a05cd205b"
 
 
 def execute():
