@@ -140,6 +140,16 @@ class RuntimeTests(unittest.TestCase):
    r.stamp=lambda:1500
    self.assertEqual(r.get_authorization_status('SYNTHETIC-REQUEST')['server_now'],1500)
   finally:r.service=old_service;r.stamp=old_stamp
+ def test_dynamic_approver_name_uses_only_server_fixed_user(self):
+  old_service=r.service;queries=[];names=iter(['Synthetic Owner','Updated Owner'])
+  try:
+   r.service=lambda:NS(status=lambda *a:{'state':'Pending','expires':2000})
+   def lookup(*args,**kwargs):queries.append(args);return next(names)
+   frappe.db.get_value=lookup
+   self.assertEqual(r.get_authorization_status('SYNTHETIC-REQUEST')['approver_name'],'Synthetic Owner')
+   self.assertEqual(r.get_authorization_status('SYNTHETIC-REQUEST')['approver_name'],'Updated Owner')
+   self.assertEqual(queries,[("User",r.OWNER,"full_name")]*2)
+  finally:r.service=old_service
  def test_boot_flags_default_off(self):
   frappe.conf={};boot=NS();r.boot_session(boot)
   self.assertFalse(boot.owner_otp_enabled);self.assertIsNone(boot.owner_otp_pilot_employee)

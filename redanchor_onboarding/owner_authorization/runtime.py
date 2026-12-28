@@ -181,29 +181,35 @@ def service():
     return Service(Store(), stamp)
 
 
+def client_status(status):
+    # Resolve only the server-fixed authorizer's public display name, never a client-supplied User.
+    name = frappe.db.get_value("User", OWNER, "full_name") or "Authorized approver"
+    return dict(status, server_now=stamp(), approver_name=name)
+
+
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=30, seconds=60, user_based=True)
 def request_authorization(action_id, target):
-    return dict(service().request(frappe.session.user, action_id, target), server_now=stamp())
+    return client_status(service().request(frappe.session.user, action_id, target))
 
 
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=30, seconds=60, user_based=True)
 def get_authorization_status(request_id):
-    return dict(service().status(frappe.session.user, request_id), server_now=stamp())
+    return client_status(service().status(frappe.session.user, request_id))
 
 
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=10, seconds=60, user_based=True)
 def resend_authorization(request_id):
-    return dict(service().resend(frappe.session.user, request_id), server_now=stamp())
+    return client_status(service().resend(frappe.session.user, request_id))
 
 
 @frappe.whitelist(methods=["POST"])
 @rate_limit(limit=10, seconds=60, user_based=True)
 def verify_and_execute(request_id, password):
     # Password field name avoids ordinary request trace capture; never echo input.
-    return dict(service().execute(frappe.session.user, request_id, password), server_now=stamp())
+    return client_status(service().execute(frappe.session.user, request_id, password))
 
 
 def scrub_queue(name, terminal=False):

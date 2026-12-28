@@ -25,17 +25,20 @@ window.redanchor_owner_authorization = async function(frm) {
     if (current.state === "Consumed") { dialog.hide(); await frm.reload_doc(); }
   }});
   const details = dialog.fields_dict.details.$wrapper;
-  $("<p>").text(current.effect).appendTo(details);
-  const status = $('<p aria-live="polite">').appendTo(details);
-  const countdown = $('<p class="text-muted">').appendTo(details);
-  const notice = $('<p class="text-muted">').appendTo(details);
+  $('<p class="mb-3">').text(current.effect).appendTo(details);
+  const approver = $('<p class="mb-1">').appendTo(details);
+  const status = $('<p class="mb-1" aria-live="polite">').appendTo(details);
+  const countdown = $('<p class="text-muted mb-2">').appendTo(details);
+  const notice = $('<p class="text-muted small mb-0">').appendTo(details);
   const codeWrapper = dialog.fields_dict.code_input.$wrapper;
   $('<label class="control-label">').text(__("Six-digit approval code")).appendTo(codeWrapper);
   // Plain native HTML input avoids Frappe's Password strength meter. The POST argument remains password.
   const input = $('<input type="password" class="form-control" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" aria-label="Six-digit approval code">').appendTo(codeWrapper);
   input.on("input", () => input.val(input.val().replace(/[^0-9]/g, "").slice(0, 6)));
-  const resend = $('<button type="button" class="btn btn-default btn-sm">').appendTo(details);
-  resend.on("click", async () => {
+  // Native footer keeps Resend and Verify on one baseline, with standard dialog padding.
+  const resend = dialog.get_secondary_btn();
+  dialog.set_secondary_action_label(__("Resend Code"));
+  dialog.set_secondary_action(async () => {
     if (!busy && (current.state === "Expired" || (current.state === "Pending" && secondsLeft() <= 0))) {
       input.val(""); await run("resend_authorization", {request_id:current.name});
     }
@@ -49,6 +52,7 @@ window.redanchor_owner_authorization = async function(frm) {
     const expired = current.state === "Expired" || (current.state === "Pending" && left <= 0);
     const active = current.state === "Pending" && left > 0;
     const remaining = String(Math.floor(left/60)).padStart(2,"0")+":"+String(left%60).padStart(2,"0");
+    approver.text(__("Approval code shared with:")+" "+current.approver_name);
     status.text(expired ? __("Previous approval code expired") : __(current.state));
     countdown.text(active ? __("Code expires in")+" "+remaining : "");
     notice.text(current.message || (expired ? "" : current.outcome || ""));
