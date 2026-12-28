@@ -1,0 +1,195 @@
+[
+  {
+    "doctype": "DocType",
+    "name": "OTP Authorization Register",
+    "module": "REDANCHOR Onboarding",
+    "custom": 1,
+    "autoname": "hash",
+    "track_changes": 0,
+    "allow_rename": 0,
+    "fields": [
+      {
+        "fieldname": "requester",
+        "label": "Requester",
+        "fieldtype": "Link",
+        "options": "User",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "target_doctype",
+        "label": "Target Doctype",
+        "fieldtype": "Link",
+        "options": "DocType",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "target_reference",
+        "label": "Target Reference",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "action",
+        "label": "Action",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "effect",
+        "label": "Effect",
+        "fieldtype": "Small Text",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "state",
+        "label": "State",
+        "fieldtype": "Select",
+        "options": "Pending\nConsumed\nExpired\nRevoked\nLocked\nStale\nFailed",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "expires_epoch",
+        "label": "Expires Epoch",
+        "fieldtype": "Float",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "fixed_recipient",
+        "label": "Fixed Recipient",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "payload",
+        "label": "Payload",
+        "fieldtype": "Code",
+        "read_only": 1,
+        "hidden": 1
+      }
+    ],
+    "permissions": [
+      {
+        "role": "Owner Authorization",
+        "read": 1,
+        "report": 1
+      }
+    ]
+  },
+  {
+    "doctype": "DocType",
+    "name": "OTP Authorization Event",
+    "module": "REDANCHOR Onboarding",
+    "custom": 1,
+    "autoname": "hash",
+    "track_changes": 0,
+    "allow_rename": 0,
+    "fields": [
+      {
+        "fieldname": "authorization_request",
+        "label": "Authorization Request",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "requester",
+        "label": "Requester",
+        "fieldtype": "Link",
+        "options": "User",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "target_reference",
+        "label": "Target Reference",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "action",
+        "label": "Action",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "effect",
+        "label": "Effect",
+        "fieldtype": "Small Text",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "binding",
+        "label": "Binding",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "generation",
+        "label": "Generation",
+        "fieldtype": "Int",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "event",
+        "label": "Event",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "outcome",
+        "label": "Outcome",
+        "fieldtype": "Small Text",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "event_epoch",
+        "label": "Event Epoch",
+        "fieldtype": "Float",
+        "read_only": 1,
+        "hidden": 0
+      },
+      {
+        "fieldname": "target_doctype",
+        "label": "Target Doctype",
+        "fieldtype": "Link",
+        "read_only": 1,
+        "options": "DocType"
+      },
+      {
+        "fieldname": "policy_version",
+        "label": "Policy Version",
+        "fieldtype": "Int",
+        "read_only": 1
+      },
+      {
+        "fieldname": "actor",
+        "label": "Actor",
+        "fieldtype": "Link",
+        "read_only": 1,
+        "options": "User"
+      }
+    ],
+    "permissions": [
+      {
+        "role": "Owner Authorization",
+        "read": 1,
+        "report": 1
+      }
+    ]
+  }
+]
